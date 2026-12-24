@@ -73,6 +73,15 @@ export default defineConfig(() => {
               },
             },
             {
+              urlPattern: /\/assets\/scans\/.*\.webp$/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'aethelgard-scan-cache',
+                expiration: { maxEntries: 60, maxAgeSeconds: 60 * 60 * 24 * 30 },
+                cacheableResponse: { statuses: [0, 200] },
+              },
+            },
+            {
               urlPattern: /\/assets\/aistudio\/.*\.mp3$/i,
               handler: 'CacheFirst',
               options: {

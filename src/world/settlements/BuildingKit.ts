@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { PBRTextureSet } from '../../render/MaterialLibrary';
+import { dressMaterial } from '../../render/scans';
 
 /**
  * BuildingKit: procedural architecture for settlements.
@@ -234,6 +235,10 @@ export function getBuildingMaterials(stone: PBRTextureSet, wood: PBRTextureSet):
     straw: new THREE.MeshStandardMaterial({ map: strawTex, roughness: 1, vertexColors: true }),
     foliage: new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, vertexColors: true }),
   };
+  const size = (stone.map.image as HTMLCanvasElement).width;
+  for (const name of ['plaster', 'brick', 'thatch', 'shingle', 'slate'] as const) {
+    void dressMaterial(SHARED[name] as THREE.MeshStandardMaterial, name, size, stone.map.anisotropy, { normal: name === 'plaster' ? 0.6 : 1.3 });
+  }
   return SHARED;
 }
 
