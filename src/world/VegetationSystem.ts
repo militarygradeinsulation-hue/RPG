@@ -6,6 +6,7 @@ import {
   PBRTextureSet,
   SnowShaderUniforms,
 } from '../render/MaterialLibrary';
+import { dressMaterial } from '../render/scans';
 import { SeasonType } from '../types/game';
 import {
   computeTerrainSlope,
@@ -58,6 +59,7 @@ export class VegetationSystem {
       color: 0x624634,
       roughness: 0.92,
     });
+    void dressMaterial(trunkMat, 'bark', 512, maxAnisotropy, { repeat: [1, 2], normal: 1.4 });
     this.trunkMesh = new THREE.InstancedMesh(this.trunkGeo, trunkMat, maxTreeCount);
     this.trunkMesh.castShadow = true;
     this.trunkMesh.receiveShadow = true;

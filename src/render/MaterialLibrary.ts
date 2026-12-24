@@ -446,7 +446,9 @@ export function createPhotorealTerrainMaterial(
   terrainPbr: PBRTextureSet,
   stonePbr: PBRTextureSet,
   sparkleNormal: THREE.DataTexture,
-  snowUniforms: SnowShaderUniforms
+  snowUniforms: SnowShaderUniforms,
+  cliff: { value: THREE.Texture } = { value: stonePbr.map },
+  road: { value: THREE.Texture } = { value: stonePbr.map }
 ): THREE.MeshStandardMaterial {
   const mat = new THREE.MeshStandardMaterial({
     map: terrainPbr.map,
@@ -460,10 +462,11 @@ export function createPhotorealTerrainMaterial(
     metalness: 0.04,
   });
 
-  mat.customProgramCacheKey = () => 'aethelgard_photoreal_terrain_v2';
+  mat.customProgramCacheKey = () => 'aethelgard_photoreal_terrain_v4';
   chainOnBeforeCompile(mat, (shader) => {
     shader.uniforms.uSnowAmount = snowUniforms.uSnowAmount;
-    shader.uniforms.uStoneMap = { value: stonePbr.map };
+    shader.uniforms.uCliffMap = cliff;
+    shader.uniforms.uRoadMap = road;
     shader.uniforms.uSparkleNormal = { value: sparkleNormal };
     shader.uniforms.uOriginOffset = { value: new THREE.Vector2(0, 0) };
 
@@ -494,7 +497,9 @@ export function createPhotorealTerrainMaterial(
         /* glsl */ `
         #include <common>
         uniform float uSnowAmount;
-        uniform sampler2D uStoneMap;
+        vec2 aeTurn(vec2 uv) { return mat2(0.82, 0.57, -0.57, 0.82) * uv * 0.23 + 0.37; }
+        uniform sampler2D uCliffMap;
+        uniform sampler2D uRoadMap;
         uniform sampler2D uSparkleNormal;
         varying vec3 vTerrainWorldPos;
         varying vec3 vTerrainWorldNorm;
@@ -505,6 +510,8 @@ export function createPhotorealTerrainMaterial(
         '#include <map_fragment>',
         /* glsl */ `
         #include <map_fragment>
+        // The same scan again, turned and larger, so the eye finds no repeat
+        diffuseColor.rgb *= mix(vec3(1.0), texture2D(map, aeTurn(vMapUv)).rgb / max(vec3(0.02), textureLod(map, vMapUv, 12.0).rgb), 0.6);
         // Dual-scale anti-tiling macro detail
         float macroA = sin(vTerrainWorldPos.x * 0.07 + cos(vTerrainWorldPos.z * 0.05) * 1.4);
         float macroB = cos(vTerrainWorldPos.x * 0.19 - vTerrainWorldPos.z * 0.16);
@@ -514,14 +521,14 @@ export function createPhotorealTerrainMaterial(
         // Exposed steep cliff stratified rock (anti-snow on cliffs)
         float slope = 1.0 - clamp(vTerrainWorldNorm.y, 0.0, 1.0);
         float cliffMask = smoothstep(0.18, 0.48, slope);
-        vec3 rockTri = texture2D(uStoneMap, vTerrainWorldPos.xz * 0.11).rgb * 0.45 +
-                       texture2D(uStoneMap, vec2(vTerrainWorldPos.x + vTerrainWorldPos.z, vTerrainWorldPos.y) * 0.16).rgb * 0.55;
+        vec3 rockTri = texture2D(uCliffMap, vTerrainWorldPos.xz * 0.11).rgb * 0.45 +
+                       texture2D(uCliffMap, vec2(vTerrainWorldPos.x + vTerrainWorldPos.z, vTerrainWorldPos.y) * 0.16).rgb * 0.55;
         diffuseColor.rgb = mix(diffuseColor.rgb, rockTri * 0.55, cliffMask * 0.72);
 
         // Cobbled road detail overlay
         float roadMask = vBiomeData.x;
         if (roadMask > 0.02) {
-          vec3 cobble = texture2D(uStoneMap, vTerrainWorldPos.xz * 0.24).rgb;
+          vec3 cobble = texture2D(uRoadMap, vTerrainWorldPos.xz * 0.24).rgb;
           diffuseColor.rgb = mix(diffuseColor.rgb, cobble * 0.68, roadMask * 0.78);
         }
 
@@ -545,6 +552,15 @@ export function createPhotorealTerrainMaterial(
         float glint = pow(max(0.0, dot(normalize(vTerrainWorldNorm + spN * 0.5), normalize(vec3(0.35, 0.85, 0.35)))), 18.0);
         roughnessFactor = clamp(roughnessFactor - glint * vBiomeData.w * uSnowAmount * 0.35, 0.18, 0.96);
         `
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        THREE.ShaderChunk.normal_fragment_maps.replace(
+          'vec3 mapN = texture2D( normalMap, vNormalMapUv ).xyz * 2.0 - 1.0;',
+          `vec3 mapN = texture2D( normalMap, vNormalMapUv ).xyz * 2.0 - 1.0;
+           vec3 wideN = texture2D( normalMap, aeTurn( vNormalMapUv ) ).xyz * 2.0 - 1.0;
+           mapN = normalize( vec3( mapN.xy * 0.55 + wideN.xy * 0.9, mapN.z ) );`
+        )
       );
   });
 

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { BiomeId, SeasonType, WeatherType } from '../types/game';
 import { groundHeightAt, WATER_LEVEL } from '../world/TerrainHeightfield';
+import { loadScan } from './scans';
 
 function createSoftParticleTexture(): THREE.CanvasTexture {
   const size = 64;
@@ -66,6 +67,9 @@ export class SkyAndWeather {
     uNightAmount: { value: 0.9 },
     uStormAmount: { value: 0.0 },
     uWeatherAsh: { value: 0.0 },
+    /** Real clouds: red is cover, green is light. Until it loads, the drawn clouds show. */
+    uCloudMap: { value: null as THREE.Texture | null },
+    uCloudReady: { value: 0 },
   };
   public readonly fog: THREE.FogExp2;
   public readonly celestialGroup = new THREE.Group();
@@ -111,6 +115,8 @@ export class SkyAndWeather {
         uniform float uNightAmount;
         uniform float uStormAmount;
         uniform float uWeatherAsh;
+        uniform sampler2D uCloudMap;
+        uniform float uCloudReady;
         varying vec3 vWorldDir;
 
         float hash2(vec2 p) {
@@ -152,10 +158,19 @@ export class SkyAndWeather {
           // Subtle Volumetric Clouds projected onto high sky plane
           if (dir.y > 0.03) {
             vec2 cloudUv = dir.xz / (dir.y + 0.22) * 0.95 + vec2(uTime * 0.008, uTime * 0.004);
-            float cNoise = fbm(cloudUv * 2.2);
+            float cNoise = uCloudReady > 0.5 && uStormAmount < 0.01 ? 0.0 : fbm(cloudUv * 2.2);
             float cloudMask = smoothstep(0.46 - uStormAmount * 0.16, 0.78, cNoise) * smoothstep(0.03, 0.24, dir.y);
             vec3 cloudCol = mix(uHorizonColor * 1.15, uGlowColor * 1.35, pow(sDot, 4.0) * 0.65);
             col = mix(col, cloudCol, cloudMask * (0.42 + uStormAmount * 0.36));
+          }
+          if (uCloudReady > 0.5 && dir.y > 0.0) {
+            // Photographed clouds, lit by the sky colors of this hour
+            vec2 cuv = vec2(atan(dir.z, dir.x) * 0.15915494 + 0.5 + uTime * 0.00035, asin(dir.y) * 0.63661977);
+            vec2 cloud = textureLod(uCloudMap, cuv, 0.0).rg;
+            vec3 shadeCol = mix(uTopColor, uHorizonColor, 0.55) * 0.9;
+            vec3 litCol = mix(uHorizonColor * 1.5 + 0.05 * (1.0 - uNightAmount), uGlowColor, 0.45 * (1.0 - uNightAmount * 0.7));
+            vec3 photoCol = mix(shadeCol, litCol, cloud.g) + uGlowColor * pow(sDot, 12.0) * 0.35;
+            col = mix(col, photoCol, cloud.r * smoothstep(0.0, 0.06, dir.y) * mix(0.92, 0.5, uNightAmount));
           }
 
           // Northern Aurora Borealis curtains shimmering softly at night
@@ -172,11 +187,22 @@ export class SkyAndWeather {
           col = mix(col, uHorizonColor * (1.0 + uWeatherAsh * 0.2), band * 0.38);
 
           gl_FragColor = vec4(col, 1.0);
+          // Needed when the game draws without post effects (phones); no change otherwise
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
         }
       `,
     });
     this.skyMesh = new THREE.Mesh(skyGeo, skyMat);
     this.group.add(this.skyMesh);
+    void loadScan('clouds').then((t) => {
+      if (!t) return;
+      t.wrapS = THREE.RepeatWrapping;
+      t.generateMipmaps = false;
+      t.minFilter = THREE.LinearFilter;
+      this.skyUniforms.uCloudMap.value = t;
+      this.skyUniforms.uCloudReady.value = 1;
+    });
 
     // 2. Crisp Moon / Sun Disc
     this.sunMoonMesh = new THREE.Mesh(

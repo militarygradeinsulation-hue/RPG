@@ -21,6 +21,7 @@ import {
   PBRTextureSet,
   SnowShaderUniforms,
 } from '../render/MaterialLibrary';
+import { dressMaterial, dressSet, fillSlot } from '../render/scans';
 import { ParticlePool } from '../render/ParticlePool';
 import { CombatFX, FxTarget } from './CombatFX';
 import { SettlementSystem } from '../world/settlements/SettlementSystem';
@@ -252,6 +253,7 @@ export class WorldEngine {
   private readonly pipeline = new RenderPipeline();
   private csm: CSM | null = null;
   private readonly csmMaterials = new Set<THREE.Material>();
+  private readonly ownShading = new Map<THREE.Material, THREE.Material['onBeforeCompile']>();
   private keySunLight!: THREE.DirectionalLight;
   private hemiLight!: THREE.HemisphereLight;
   private skyWeather!: SkyAndWeather;
@@ -278,6 +280,8 @@ export class WorldEngine {
   private woodPbr!: PBRTextureSet;
   private terrainPbr!: PBRTextureSet;
   private snowSparkleNormal!: THREE.DataTexture;
+  private cliffSlot!: { value: THREE.Texture };
+  private roadSlot!: { value: THREE.Texture };
 
   // World State
   private playerState: PlayerState;
@@ -530,6 +534,8 @@ export class WorldEngine {
   private initTexturesAndLighting() {
     const aniso = Math.min(this.renderer.capabilities.getMaxAnisotropy(), this.tierConfig.anisotropyMax);
     this.stonePbr = createStonePBRTextures(aniso, this.tierConfig.textureResolution);
+    this.cliffSlot = { value: this.stonePbr.map };
+    this.roadSlot = { value: this.stonePbr.map };
     this.woodPbr = createWoodPBRTextures(aniso, 512);
     this.settlements = new SettlementSystem(this.scene, this.origin, this.stonePbr, this.woodPbr, {
       onDiscover: (site) => {
@@ -540,6 +546,12 @@ export class WorldEngine {
       onBark: (speaker, line) => this.callbacks.onCombatLog(`${speaker}: "${line}"`, 'world'),
     });
     this.terrainPbr = createTerrainDetailTextures(aniso, 512);
+    const scan = this.tierConfig.textureResolution;
+    void dressSet(this.stonePbr, 'stone', scan);
+    void dressSet(this.woodPbr, 'wood', scan);
+    void dressSet(this.terrainPbr, 'snow', scan);
+    void fillSlot(this.cliffSlot, 'cliff', scan, aniso);
+    void fillSlot(this.roadSlot, 'cobble', scan, aniso);
     this.snowSparkleNormal = createSnowSparkleNormalMap(aniso);
     this.snowUniforms.uSnowAmount.value = this.season === 'Winter' ? 1.0 : 0.0;
 
@@ -576,7 +588,9 @@ export class WorldEngine {
       this.terrainPbr,
       this.stonePbr,
       this.snowSparkleNormal,
-      this.snowUniforms
+      this.snowUniforms,
+      this.cliffSlot,
+      this.roadSlot
     );
     this.registerCsmMaterial(terrainMat);
     this.chunkStreamer = new ChunkStreamer(terrainMat, this.origin.originX, this.origin.originZ);
@@ -677,7 +691,15 @@ export class WorldEngine {
 
     // Circular Shrine Plaza
     const plazaY = groundHeightAt(0, 0);
-    const plaza = new THREE.Mesh(new THREE.CylinderGeometry(16, 16.8, 0.65, 32), stoneMat);
+    const plazaMat = stoneMat.clone();
+    applySnowAndMacroBreakup(plazaMat, this.snowUniforms, { snowThreshold: 1.04, macroStrength: 0.2, cacheId: 'citadel_plaza' });
+    this.registerCsmMaterial(plazaMat);
+    void dressMaterial(plazaMat, 'cobble', this.tierConfig.textureResolution, this.stonePbr.map.anisotropy, { repeat: [7, 7], normal: 1.5 });
+    const plazaGeo = new THREE.CylinderGeometry(16, 16.8, 0.65, 64);
+    const plazaUv = plazaGeo.attributes.uv as THREE.BufferAttribute;
+    // The rim comes first (65 x 2 points): give its stones the same size as those on top
+    for (let i = 0; i < 130; i++) plazaUv.setXY(i, plazaUv.getX(i) * 3.1, plazaUv.getY(i) * 0.03);
+    const plaza = new THREE.Mesh(plazaGeo, plazaMat);
     plinthPos(plaza, 0, plazaY + 0.15, 0);
     plaza.receiveShadow = true;
     this.overworldGroup.add(plaza);
@@ -1043,7 +1065,20 @@ export class WorldEngine {
 
   private registerCsmMaterial(mat: THREE.Material) {
     this.csmMaterials.add(mat);
-    this.csm?.setupMaterial(mat);
+    this.shadeWithCsm(mat);
+  }
+
+  /** CSM replaces a material's own shader edits (snow, roads, cliffs) and deletes them on dispose. Run both. */
+  private shadeWithCsm(mat: THREE.Material) {
+    if (!this.csm) return;
+    const own = this.ownShading.get(mat) ?? mat.onBeforeCompile;
+    this.ownShading.set(mat, own);
+    this.csm.setupMaterial(mat);
+    const cascades = mat.onBeforeCompile;
+    mat.onBeforeCompile = (shader, renderer) => {
+      own.call(mat, shader, renderer);
+      cascades.call(mat, shader, renderer);
+    };
   }
 
   public setGraphicsPreset(preset: GraphicsPreset) {
@@ -1064,6 +1099,7 @@ export class WorldEngine {
     this.csm?.remove();
     this.csm?.dispose();
     this.csm = null;
+    this.ownShading.forEach((own, mat) => (mat.onBeforeCompile = own));
     if (this.tierConfig.useCsm && this.tierConfig.shadowsEnabled) {
       this.csm = new CSM({
         maxFar: 165,
@@ -1075,7 +1111,7 @@ export class WorldEngine {
         camera: this.camera,
       });
       this.csm.fade = true;
-      this.csmMaterials.forEach((m) => this.csm?.setupMaterial(m));
+      this.csmMaterials.forEach((m) => this.shadeWithCsm(m));
     }
 
     this.pipeline.rebuild(this.renderer, this.scene, this.camera, this.tierConfig, this.isSoftwareGl);
